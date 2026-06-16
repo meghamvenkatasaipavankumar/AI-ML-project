@@ -1,0 +1,59 @@
+
+from datasets import load_dataset
+from transformers import pipeline
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+from transformers import TrainingArguments, Trainer
+import pandas as pd
+device = 'gpu'
+model_ckpt = 'sshleifer/distilbart-cnn-12-6'
+tokenizer = AutoTokenizer.from_pretrained(model_ckpt)
+model = AutoModelForSeq2SeqLM.from_pretrained(model_ckpt)
+samsum = load_dataset('ccdv/pubmed-summarization')
+samsum
+dialogue_len = [len(x['article'].split()) for x in samsum['train']]
+summary_len = [len(x['abstract'].split()) for x in samsum['train']]
+data = pd.DataFrame([dialogue_len, summary_len]).T
+data.columns = ['Dialogue Length', 'Summary Length']
+data.hist(figsize=(15,5))
+def get_feature(batch):
+  encodings = tokenizer(batch['article'], text_target=batch['abstract'],
+                        max_length=1024, truncation=True)
+
+  encodings = {'input_ids': encodings['input_ids'],
+               'attention_mask': encodings['attention_mask'],
+               'labels': encodings['labels']}
+
+  return encodings
+samsum_pt = samsum.map(get_feature, batched=True)
+columns = ['input_ids', 'labels', 'attention_mask']
+samsum_pt.set_format(type='torch', columns=columns)
+training_args = TrainingArguments(
+    output_dir = 'bart_samsum',
+    num_train_epochs=1,
+    warmup_steps = 500,
+    per_device_train_batch_size=4,
+    per_device_eval_batch_size=4,
+    weight_decay = 0.01,
+    logging_steps = 10,
+    evaluation_strategy = 'steps',
+    eval_steps=500,
+    save_steps=1e6,
+    gradient_accumulation_steps=16
+)
+
+trainer = Trainer(model=model, args=training_args, tokenizer=tokenizer, data_collator=data_collator,
+                  train_dataset = samsum_pt['train'], eval_dataset = samsum_pt['validation'])
+trainer.train()
+trainer.save_model('bart_samsum_model')
+# custome summarization Prediction
+pipe = pipeline('summarization', model='bart_samsum_model')
+gen_kwargs = {'length_penalty': 0.8, 'num_beams': 8, "max_length": 128}
+
+custom_dialogue="""window between the disclosure of a new cyber vulnerability and its use by cybercriminals has been getting smaller and smaller over time. 
+Recent episodes, such as Log4j vulnerability, exemplifies this well. Within hours after the exploit being released, attackers started scanning the internet looking for vulnerable hosts to deploy threats like cryptocurrency miners and ransomware on vulnerable systems. 
+Thus, it becomes imperative for the cybersecurity defense strategy to detect threats and their capabilities as early as possible to maximize the success of prevention actions.
+ Although crucial, discovering new threats is a challenging activity for security analysts due to the immense volume of data and information sources to be analyzed for signs that a threat is emerging. In this sense, we present a framework for automatic identification and profiling of emerging threats using Twitter messages as a source of events and MITRE ATT&CK as a source of knowledge for threat characterization. 
+ The framework comprises three main parts: identification of cyber threats and their names; profiling the identified threat in terms of its intentions or goals by employing two machine learning layers to filter and classify tweets; and alarm generation based on the threat’s risk. The main contribution of our work is the approach to characterize or profile the identified threats in terms of their intentions or goals, providing additional context on the threat and avenues for mitigation.
+   In our experiments, the profiling stage reached an F1 score of 77% in correctly profiling discovered threats.
+"""
+print(pipe(custom_dialogue, **gen_kwargs))
